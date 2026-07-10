@@ -15,8 +15,9 @@ compatibility flags, the same ones used to build the GUI:
 ```sh
 cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DCMAKE_C_FLAGS="-std=gnu11 -Wno-implicit-function-declaration -Wno-int-conversion" \
-      -DBUILD_CLI=ON .
-make dsl-capture          # binary -> build.dir/dsl-capture
+      -DBUILD_GUI=OFF -DBUILD_CLI=ON -S . -B build-cli
+cmake --build build-cli   # binary -> build.dir/dsl-capture
+cmake --install build-cli # installs the CLI and resources to CMAKE_INSTALL_PREFIX
 ```
 
 The CLI links only `glib-2.0` and `libusb-1.0` (no Qt / Python / FFTW).
