@@ -1,26 +1,39 @@
-# dsl-capture — headless DSLogic capture
+# dslogic-cli
 
-A standalone, Qt-free command-line tool that captures logic (digital) data from
-DreamSourceLab **DSLogic** devices and writes it to **CSV** or **VCD**. It drives
-the same high-level `ds_*` C API (`libsigrok4DSL/libsigrok.h`) that the DSView
-GUI uses, so it supports the same device/channel/trigger configuration without
-needing the GUI.
+`dsl-capture` is a standalone, Qt-free command-line tool that captures logic
+(digital) data from DreamSourceLab **DSLogic** devices and writes it to **CSV**
+or **VCD**. It drives the high-level `ds_*` C API of `libsigrok4DSL`, the same
+device library the [DSView](https://github.com/DreamSourceLab/DSView) GUI uses,
+so it supports the same device/channel/trigger configuration without the GUI.
+
+This repository was split out of DSView and keeps the history of the files it
+contains. It carries only what the CLI needs:
+
+| Path | Contents |
+|------|----------|
+| `cli/` | the `dsl-capture` tool |
+| `libsigrok4DSL/` | device discovery, capture and hardware drivers (from DSView) |
+| `common/` | shared C utilities: logging, minizip (from DSView) |
+| `res/` | DSLogic/DSCope firmware and FPGA bitstreams |
+| `demo/` | sample data for the built-in demo device |
+| `DreamSourceLab.rules` | Linux udev rules for USB access |
 
 ## Building
 
-The tool is built as part of the normal CMake build (`-DBUILD_CLI=ON`, the
-default). On a modern toolchain (CMake 4.x / GCC 15) the project needs two
-compatibility flags, the same ones used to build the GUI:
+Dependencies: CMake 3.10+, a C compiler, pkg-config, `glib-2.0`,
+`libusb-1.0` and zlib. On macOS: `brew install cmake pkg-config glib libusb`;
+on Debian/Ubuntu: `apt install cmake pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev`.
 
 ```sh
-cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-      -DCMAKE_C_FLAGS="-std=gnu11 -Wno-implicit-function-declaration -Wno-int-conversion" \
-      -DBUILD_GUI=OFF -DBUILD_CLI=ON -S . -B build-cli
-cmake --build build-cli   # binary -> build.dir/dsl-capture
-cmake --install build-cli # installs the CLI and resources to CMAKE_INSTALL_PREFIX
+cmake -S . -B build
+cmake --build build          # binary -> build/dsl-capture
+./build/dsl-capture --demo -n 1k -o demo.csv   # hardware-free smoke test
+cmake --install build        # installs bin/dsl-capture and share/dslogic-cli/
 ```
 
-The CLI links only `glib-2.0` and `libusb-1.0` (no Qt / Python / FFTW).
+On Linux the udev rules are installed too (disable with
+`-DINSTALL_UDEV_RULES=OFF`), so the device is accessible without root;
+reload them with `sudo udevadm control --reload` and replug the device.
 
 ## Usage
 
@@ -133,9 +146,10 @@ dsl-capture --demo -c 0-7 -r 1M -f csv -o demo.csv
 
 DSLogic devices need firmware/bitstream files (`<base>/res/*.fw`, `*.bin`) and
 the demo driver reads sample files from `<base>/demo/`. The `--res-dir` option
-(or `$DSVIEW_RES_DIR`) points at this **base** directory. Resolution order:
-`--res-dir` → `$DSVIEW_RES_DIR` → installed `<prefix>/share/DSView` → in-tree
-`DSView`. Run with `-v` to see the resolved paths.
+(or `$DSLOGIC_CLI_RES_DIR`, or the legacy `$DSVIEW_RES_DIR`) points at this
+**base** directory. Resolution order: `--res-dir` → `$DSLOGIC_CLI_RES_DIR` →
+`$DSVIEW_RES_DIR` → installed `<prefix>/share/dslogic-cli` → the source tree.
+Run with `-v` to see the resolved paths.
 
 ## Output formats
 
@@ -163,7 +177,7 @@ separator.
 
 ## How it works
 
-The data path mirrors the GUI (`DSView/pv/sigsession.cpp`):
+The data path mirrors the DSView GUI (`DSView/pv/sigsession.cpp` upstream):
 
 1. `ds_lib_init`, set firmware/user dirs, register datafeed + event callbacks.
 2. `ds_get_device_list` / `ds_active_device`; verify `LOGIC` mode.
@@ -173,3 +187,8 @@ The data path mirrors the GUI (`DSView/pv/sigsession.cpp`):
 5. `ds_start_collect`; buffer `SR_DF_LOGIC` payloads (LA_CROSS_DATA) until
    `DS_EV_COLLECT_TASK_END`.
 6. De-interleave the channel-interleaved 64-bit-word stream and write CSV/VCD.
+
+## License
+
+GPL-2.0-or-later; see `COPYING`. `libsigrok4DSL` and `common/` come from
+DSView and keep their original copyright notices.

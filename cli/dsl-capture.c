@@ -226,7 +226,7 @@ static int parse_channels(const char *s, uint8_t *mask, int maxch)
 /* resource dir resolution                                           */
 /* ---------------------------------------------------------------- */
 /*
- * Resolve the DSView resource *base* directory. This base contains both the
+ * Resolve the resource *base* directory. This base contains both the
  * firmware/bitstream files (in <base>/res, used as DS_RES_PATH) and the demo
  * sample data (in <base>/demo, used as DS_USR_PATH by the demo driver).
  */
@@ -239,16 +239,18 @@ static const char *resolve_res_dir(const char *opt)
         snprintf(path, sizeof(path), "%s", opt);
         return path;
     }
-    env = getenv("DSVIEW_RES_DIR");
+    env = getenv("DSLOGIC_CLI_RES_DIR");
+    if (!env || !*env)
+        env = getenv("DSVIEW_RES_DIR"); /* legacy name */
     if (env && *env) {
         snprintf(path, sizeof(path), "%s", env);
         return path;
     }
-    if (g_file_test(DSVIEW_INSTALL_RES "/res", G_FILE_TEST_IS_DIR))
-        return DSVIEW_INSTALL_RES;
-    if (g_file_test(DSVIEW_SOURCE_RES "/res", G_FILE_TEST_IS_DIR))
-        return DSVIEW_SOURCE_RES;
-    return DSVIEW_SOURCE_RES; /* last resort; driver will complain if missing */
+    if (g_file_test(DSLOGIC_CLI_INSTALL_RES "/res", G_FILE_TEST_IS_DIR))
+        return DSLOGIC_CLI_INSTALL_RES;
+    if (g_file_test(DSLOGIC_CLI_SOURCE_RES "/res", G_FILE_TEST_IS_DIR))
+        return DSLOGIC_CLI_SOURCE_RES;
+    return DSLOGIC_CLI_SOURCE_RES; /* last resort; driver will complain if missing */
 }
 
 /* ---------------------------------------------------------------- */

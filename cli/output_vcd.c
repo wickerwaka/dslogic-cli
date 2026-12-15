@@ -45,7 +45,7 @@ int dsl_write_vcd(const capture_t *c, FILE *f)
     if (tick_ps == 0)
         tick_ps = 1;
 
-    fprintf(f, "$version DSView dsl-capture $end\n");
+    fprintf(f, "$version dslogic-cli dsl-capture " DSLOGIC_CLI_VERSION " $end\n");
     fprintf(f, "$comment samplerate %llu Hz $end\n",
             (unsigned long long)c->samplerate);
     fprintf(f, "$timescale %llu ps $end\n", (unsigned long long)tick_ps);
