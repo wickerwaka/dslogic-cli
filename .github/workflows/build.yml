@@ -1,0 +1,136 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j4
+      - name: Package
+        run: |
+          d=dslogic-cli-linux-x86_64
+          mkdir $d
+          cp build/dslogic-cli README.md COPYING DreamSourceLab.rules $d/
+          cp -R res demo $d/
+          tar czf $d.tar.gz $d
+          echo "PKG=$d" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
+          cd /tmp
+          "$GITHUB_WORKSPACE/$PKG/dslogic-cli" --help > /dev/null
+          "$GITHUB_WORKSPACE/$PKG/dslogic-cli" --demo -o demo.csv
+          head -3 demo.csv
+          test "$(grep -c '^[01]' demo.csv)" -eq 131072
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG }}
+          path: ${{ env.PKG }}.tar.gz
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install glib libusb pkg-config dylibbundler
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j4
+      - name: Package
+        run: |
+          d=dslogic-cli-macos-$(uname -m)
+          mkdir $d
+          cp build/dslogic-cli README.md COPYING $d/
+          cp -R res demo $d/
+          # Copy the Homebrew libraries in so the binary runs without Homebrew.
+          dylibbundler -cd -b -x $d/dslogic-cli -d $d/libs -p @executable_path/libs/
+          otool -L $d/dslogic-cli
+          tar czf $d.tar.gz $d
+          echo "PKG=$d" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
+          cd /tmp
+          "$GITHUB_WORKSPACE/$PKG/dslogic-cli" --help > /dev/null
+          "$GITHUB_WORKSPACE/$PKG/dslogic-cli" --demo -o demo.csv
+          head -3 demo.csv
+          test "$(grep -c '^[01]' demo.csv)" -eq 131072
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG }}
+          path: ${{ env.PKG }}.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+          pacboy: >-
+            gcc:p cmake:p ninja:p pkgconf:p glib2:p libusb:p zlib:p
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Package
+        run: |
+          d=dslogic-cli-windows-x86_64
+          mkdir $d
+          cp build/dslogic-cli.exe README.md COPYING $d/
+          cp -R res demo $d/
+          # Copy in the MSYS2 DLLs the executable needs.
+          ldd $d/dslogic-cli.exe | awk '/\/ucrt64\// {print $3}' | sort -u | xargs -r -I{} cp {} $d/
+          ls $d
+          zip -qr $d.zip $d
+          echo "PKG=$d" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
+          exe="$(cygpath -u "$GITHUB_WORKSPACE")/$PKG/dslogic-cli.exe"
+          cd /tmp
+          "$exe" --help > /dev/null
+          "$exe" --demo -o demo.csv
+          head -3 demo.csv
+          test "$(grep -c '^[01]' demo.csv)" -eq 131072
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG }}
+          path: ${{ env.PKG }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes

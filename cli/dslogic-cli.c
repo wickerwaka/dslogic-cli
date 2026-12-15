@@ -308,10 +308,30 @@ static int check_samplerate(uint64_t want)
  * firmware/bitstream files (in <base>/res, used as DS_RES_PATH) and the demo
  * sample data (in <base>/demo, used as DS_USR_PATH by the demo driver).
  */
-static const char *resolve_res_dir(const char *opt)
+/*
+ * Directory holding the executable, from argv[0] (searched in $PATH when it
+ * has no directory part), or NULL. Used to find res/ beside a binary
+ * unpacked from a release archive.
+ */
+static char *exe_dir(const char *argv0)
+{
+    char *prog, *dir;
+
+    if (!argv0 || !*argv0)
+        return NULL;
+    prog = g_find_program_in_path(argv0);
+    if (!prog)
+        return NULL;
+    dir = g_path_get_dirname(prog);
+    g_free(prog);
+    return dir;
+}
+
+static const char *resolve_res_dir(const char *opt, const char *argv0)
 {
     static char path[512];
     const char *env;
+    char *dir;
 
     if (opt && *opt) {
         snprintf(path, sizeof(path), "%s", opt);
@@ -323,6 +343,16 @@ static const char *resolve_res_dir(const char *opt)
     if (env && *env) {
         snprintf(path, sizeof(path), "%s", env);
         return path;
+    }
+    if ((dir = exe_dir(argv0)) != NULL) {
+        char probe[600];
+        snprintf(probe, sizeof(probe), "%s/res", dir);
+        if (g_file_test(probe, G_FILE_TEST_IS_DIR)) {
+            snprintf(path, sizeof(path), "%s", dir);
+            g_free(dir);
+            return path;
+        }
+        g_free(dir);
     }
     if (g_file_test(DSLOGIC_CLI_INSTALL_RES "/res", G_FILE_TEST_IS_DIR))
         return DSLOGIC_CLI_INSTALL_RES;
@@ -710,8 +740,9 @@ static void usage(FILE *f)
 "\n"
 "OTHER\n"
 "      --res-dir PATH     directory containing res/ (device firmware) and demo/.\n"
-"                         Found automatically for installed and in-tree\n"
-"                         builds; needed only if those files were moved. Also\n"
+"                         Found automatically beside the executable (release\n"
+"                         archives) and for installed and in-tree builds;\n"
+"                         needed only if those files were moved. Also\n"
 "                         settable with $DSLOGIC_CLI_RES_DIR.\n"
 "  -v, --verbose          print progress and driver messages to stderr\n"
 "  -h, --help             show this help\n"
@@ -832,7 +863,7 @@ int main(int argc, char **argv)
     }
 
     /* ---- init library ---- */
-    const char *base = resolve_res_dir(opt_resdir);
+    const char *base = resolve_res_dir(opt_resdir, argv[0]);
     char fwdir[600];
     snprintf(fwdir, sizeof(fwdir), "%s/res", base);
     /* Library chatter only with -v; its errors are always shown. */

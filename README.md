@@ -18,6 +18,23 @@ contains. It carries only what the CLI needs:
 | `demo/` | sample data for the built-in demo device |
 | `DreamSourceLab.rules` | Linux udev rules for USB access |
 
+## Prebuilt binaries
+
+[GitHub Actions](https://github.com/wickerwaka/dslogic-cli/actions) builds
+Linux (x86_64), macOS (Apple silicon) and Windows (x86_64) packages on every
+push; tagged versions are published on the
+[Releases](https://github.com/wickerwaka/dslogic-cli/releases) page. Each
+package holds the executable with `res/` and `demo/` beside it, which is where
+it looks for them, so unpack it anywhere and run it from there.
+
+- **Linux** needs `glib-2.0`, `libusb-1.0` and zlib installed, plus the udev
+  rules for USB access without root: `sudo cp DreamSourceLab.rules
+  /etc/udev/rules.d/60-dreamsourcelab.rules`, then replug the device.
+- **macOS** packages include their libraries. Clear the quarantine flag on a
+  downloaded copy with `xattr -dr com.apple.quarantine dslogic-cli-macos-*`.
+- **Windows** packages include their DLLs. The device needs the WinUSB driver,
+  which installing DSView sets up (or use Zadig).
+
 ## Building
 
 Dependencies: CMake 3.10+, a C compiler, pkg-config, `glib-2.0`,
@@ -193,8 +210,9 @@ CONFIG FILE
 
 OTHER
       --res-dir PATH     directory containing res/ (device firmware) and demo/.
-                         Found automatically for installed and in-tree
-                         builds; needed only if those files were moved. Also
+                         Found automatically beside the executable (release
+                         archives) and for installed and in-tree builds;
+                         needed only if those files were moved. Also
                          settable with $DSLOGIC_CLI_RES_DIR.
   -v, --verbose          print progress and driver messages to stderr
   -h, --help             show this help
@@ -223,7 +241,8 @@ DSLogic devices need firmware/bitstream files (`<base>/res/*.fw`, `*.bin`) and
 the demo driver reads sample files from `<base>/demo/`. The `--res-dir` option
 (or `$DSLOGIC_CLI_RES_DIR`, or the legacy `$DSVIEW_RES_DIR`) points at this
 **base** directory. Resolution order: `--res-dir` → `$DSLOGIC_CLI_RES_DIR` →
-`$DSVIEW_RES_DIR` → installed `<prefix>/share/dslogic-cli` → the source tree.
+`$DSVIEW_RES_DIR` → the executable's own directory (release packages) →
+installed `<prefix>/share/dslogic-cli` → the source tree.
 Run with `-v` to see the resolved paths.
 
 ## Notes & limitations
