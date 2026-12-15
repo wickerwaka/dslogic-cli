@@ -319,6 +319,7 @@ SR_API int ds_get_device_list(struct ds_device_base_info **out_list, int *out_co
 		dev = l->data;
 		p->handle = dev->handle;
 		strncpy(p->name, (const char*)dev->name, sizeof(p->name) - 1);
+		p->dev_type = dev->dev_type;
 		p++;
 	}
 
