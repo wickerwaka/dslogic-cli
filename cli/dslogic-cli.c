@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <errno.h>
+#include <signal.h>
 #include <glib.h>
 
 #include "../libsigrok4DSL/libsigrok.h"
@@ -39,6 +40,13 @@
 static capture_t g_cap;
 static volatile int g_collect_done;   /* set by event callback */
 static volatile int g_collect_error;
+static volatile sig_atomic_t g_interrupted;  /* Ctrl-C / SIGTERM */
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    g_interrupted = 1;
+}
 static int g_verbose;
 
 /*
@@ -48,7 +56,7 @@ static int g_verbose;
  * default, and so device defaults are kept when an option is absent).
  */
 struct options {
-    int list, demo, device, verbose, timeout, trigpos;
+    int list, rates, demo, device, verbose, timeout, trigpos;
     int have_samplerate; uint64_t samplerate;
     int have_samples;    uint64_t samples;
     int have_threshold;  double   threshold;
@@ -172,7 +180,7 @@ static int parse_si(const char *s, uint64_t *out)
     case '\0': break;
     default: return -1;
     }
-    if (*end != '\0')
+    if (*end != '\0' && strcasecmp(end, "hz") != 0)  /* allow "16MHz" */
         return -1;
     *out = (uint64_t)(v + 0.5);
     return 0;
@@ -220,6 +228,83 @@ static int parse_channels(const char *s, uint8_t *mask, int maxch)
     }
     free(buf);
     return count;
+}
+
+/* ---------------------------------------------------------------- */
+/* samplerate validation                                             */
+/* ---------------------------------------------------------------- */
+static void fmt_rate(uint64_t hz, char *buf, size_t len)
+{
+    if (hz >= 1000000000ULL && hz % 1000000000ULL == 0)
+        snprintf(buf, len, "%lluG", (unsigned long long)(hz / 1000000000ULL));
+    else if (hz >= 1000000ULL && hz % 1000000ULL == 0)
+        snprintf(buf, len, "%lluM", (unsigned long long)(hz / 1000000ULL));
+    else if (hz >= 1000ULL && hz % 1000ULL == 0)
+        snprintf(buf, len, "%lluk", (unsigned long long)(hz / 1000ULL));
+    else
+        snprintf(buf, len, "%llu", (unsigned long long)hz);
+}
+
+/*
+ * Check a requested samplerate against the rates the active device reports
+ * for its current channel configuration. Returns 0 if supported (or if the
+ * device reports no list), -1 after printing the valid rates otherwise.
+ */
+/* Print the active device's valid samplerates, space-separated, to f. */
+static void print_rates(FILE *f)
+{
+    GVariant *gl = NULL, *gr;
+    if (ds_get_actived_device_config_list(NULL, SR_CONF_SAMPLERATE, &gl)
+            != SR_OK || !gl) {
+        fprintf(f, " (device reports no list)");
+        return;
+    }
+    gr = g_variant_lookup_value(gl, "samplerates", G_VARIANT_TYPE("at"));
+    if (gr) {
+        gsize n = 0;
+        const uint64_t *rates = g_variant_get_fixed_array(gr, &n,
+                                                          sizeof(uint64_t));
+        for (gsize i = 0; i < n; i++) {
+            char b[32];
+            fmt_rate(rates[i], b, sizeof(b));
+            fprintf(f, " %s", b);
+        }
+        g_variant_unref(gr);
+    }
+    g_variant_unref(gl);
+}
+
+static int check_samplerate(uint64_t want)
+{
+    GVariant *gl = NULL, *gr;
+    const uint64_t *rates;
+    gsize n = 0;
+    int ok = 1;
+
+    if (ds_get_actived_device_config_list(NULL, SR_CONF_SAMPLERATE, &gl)
+            != SR_OK || !gl)
+        return 0;
+    gr = g_variant_lookup_value(gl, "samplerates", G_VARIANT_TYPE("at"));
+    if (gr) {
+        rates = g_variant_get_fixed_array(gr, &n, sizeof(uint64_t));
+        if (n > 0) {
+            ok = 0;
+            for (gsize i = 0; i < n; i++)
+                if (rates[i] == want)
+                    ok = 1;
+        }
+        if (!ok) {
+            char b[32];
+            fmt_rate(want, b, sizeof(b));
+            fprintf(stderr, "dslogic-cli: samplerate %s is not supported by "
+                    "this device; valid rates:", b);
+            print_rates(stderr);
+            fprintf(stderr, "\n");
+        }
+        g_variant_unref(gr);
+    }
+    g_variant_unref(gl);
+    return ok ? 0 : -1;
 }
 
 /* ---------------------------------------------------------------- */
@@ -325,6 +410,9 @@ static int set_opt(struct options *o, const char *key, const char *val)
     if (!strcmp(key, "list")) {
         if ((b = truthy(val)) < 0) goto badbool;
         o->list = b;
+    } else if (!strcmp(key, "rates")) {
+        if ((b = truthy(val)) < 0) goto badbool;
+        o->rates = b;
     } else if (!strcmp(key, "demo")) {
         if ((b = truthy(val)) < 0) goto badbool;
         o->demo = b;
@@ -426,6 +514,16 @@ static int load_config(struct options *o, const char *path)
         *eq = '\0';
         key = trim(s);
         val = trim(eq + 1);
+        /* An inline comment starts at '#' or ';' preceded by whitespace, so
+         * names like "CS#" survive but "x = 1  # note" works. */
+        for (char *p = val; *p; p++) {
+            if ((*p == '#' || *p == ';') && p > val &&
+                (p[-1] == ' ' || p[-1] == '\t')) {
+                *p = '\0';
+                val = trim(val);
+                break;
+            }
+        }
         if (!strcmp(key, "config")) {
             fprintf(stderr, "dslogic-cli: %s:%d: nested 'config' ignored\n",
                     path, lineno);
@@ -458,33 +556,150 @@ static const char *find_config_arg(int argc, char **argv)
 /* ---------------------------------------------------------------- */
 static void usage(FILE *f)
 {
-    fprintf(f,
+    fputs(
 "Usage: dslogic-cli [options]\n"
 "\n"
-"Headless logic capture for DreamSourceLab DSLogic devices.\n"
+"Capture digital logic from a DreamSourceLab DSLogic analyzer over USB and\n"
+"write it as CSV or VCD. Each run does one capture: configure, wait for the\n"
+"trigger (if any), record N samples, write the file, exit. Data goes to\n"
+"--output (stdout by default); messages and errors go to stderr.\n"
 "\n"
-"  -C, --config FILE      read options from a config file (key = value lines)\n"
-"  -l, --list             list detected devices and exit\n"
-"  -d, --device N         device index to use (default 0)\n"
-"      --demo             use the built-in demo driver (no hardware)\n"
-"  -c, --channels SPEC    channels to enable, e.g. 0,1,2-7 (default: all)\n"
-"      --name SPEC        name channels, e.g. \"0=SCL,1=SDA,5=UART/TX\"\n"
-"                         (repeatable; names may contain '/' and '#')\n"
-"  -r, --samplerate RATE  sample rate, e.g. 1M, 16M, 100k (default: device)\n"
-"  -n, --samples N        number of samples to capture, e.g. 1M\n"
-"      --threshold VOLTS  input threshold voltage (DSLogic VTH)\n"
-"  -t, --trigger SPEC     simple trigger, e.g. \"ch0=R,ch3=1\" or by name \"SCL=R\"\n"
-"                         conditions: R/F (edge) 1/0 (level) E (either) X (none)\n"
-"      --trigger-pos PCT  pre-trigger position percent 0-100 (default 0)\n"
-"  -T, --timeout SEC      max seconds to wait for capture (default 30; 0=forever)\n"
-"  -f, --format FMT       output format: csv or vcd (default csv)\n"
-"  -o, --output FILE      output file ('-' = stdout, the default)\n"
-"      --res-dir PATH     firmware/bitstream resource dir\n"
-"  -v, --verbose          print progress to stderr\n"
+"EXIT STATUS\n"
+"  0    capture completed and was written\n"
+"  1    error (bad option, no device, unsupported setting, I/O); see stderr.\n"
+"       No output is written, except a partial file on a write error.\n"
+"  2    --timeout expired first (e.g. trigger never fired); what was recorded,\n"
+"       possibly no samples, was still written\n"
+"  130  interrupted by Ctrl-C/SIGTERM; what was recorded was still written\n"
+"\n"
+"DEVICE SELECTION\n"
+"  -l, --list             list connected DSLogic devices, one per line as\n"
+"                         \"[N] MODEL\" (e.g. \"[0] DSLogic U3Pro16\"), and exit\n"
+"  -d, --device N         use device N (0-based index from --list; default 0).\n"
+"                         Indexes follow USB detection order, so with several\n"
+"                         devices check --list rather than assuming.\n"
+"      --rates            print the selected device's channel count and valid\n"
+"                         samplerates, and exit (combine with -d or --demo)\n"
+"      --demo             use the built-in demo device instead of hardware (see\n"
+"                         DEMO DEVICE); it is never used or listed otherwise\n"
+"\n"
+"CAPTURE SETTINGS\n"
+"  Every run starts from the hardware defaults, not from the previous run:\n"
+"  -r 1M, -n 1M (1 s), --threshold 1.0. Set what matters to you explicitly.\n"
+"\n"
+"  -c, --channels SPEC    channels to record: 0-based indexes and ranges, e.g.\n"
+"                         0,1,4-7 (default: all; DSLogic has 16, U3Pro32 has 32)\n"
+"      --name SPEC        name channels: IDX=NAME[,IDX=NAME...], e.g.\n"
+"                         \"0=SCL,1=SDA\". Repeatable; a later name for the same\n"
+"                         index wins. Names become the CSV/VCD column headers\n"
+"                         and can be used in --trigger. No ',' or spaces in\n"
+"                         names; '/', '#', '-' and '_' are fine. A channel\n"
+"                         without a name is called by its bare index, e.g. 3.\n"
+"  -r, --samplerate RATE  samples per second; suffix k, M or G (any case,\n"
+"                         optionally followed by Hz), e.g. 1M, 10MHz. Sample\n"
+"                         at 4-10x the fastest signal frequency (e.g. 10M-20M\n"
+"                         for a 2 MHz clock, 1M-2M for 115200 baud UART), and\n"
+"                         fast enough that the shortest pulse spans several\n"
+"                         samples. Valid rates depend on the model and USB\n"
+"                         speed, not on -c: typically\n"
+"                         50k 100k 200k 400k 500k 1M 2M 4M 5M 10M 20M\n"
+"                         (U3Pro32 on USB 3: 100k-10M). Run --rates for the\n"
+"                         exact list. A rate not offered exits with status 1\n"
+"                         and an error listing the valid ones.\n"
+"  -n, --samples N        total samples per channel, including the pre-trigger\n"
+"                         part; suffix k, M or G (x1e3, x1e6, x1e9; any case),\n"
+"                         e.g. 1M. Duration = N / RATE (1M at 10M = 0.1 s).\n"
+"                         Hardware may round N up to its block size, so the\n"
+"                         output can have slightly more samples than asked.\n"
+"      --threshold VOLTS  input threshold in volts for all channels: above it\n"
+"                         reads 1. Use about half the logic supply, e.g. 1.6\n"
+"                         for 3.3 V logic, 0.9 for 1.8 V, 2.5 for 5 V.\n"
+"\n"
+"TRIGGER\n"
+"  -t, --trigger SPEC     start recording when a condition is met. SPEC is a\n"
+"                         comma-separated list of CHANNEL=COND, where CHANNEL is\n"
+"                         an index (0, 7, or ch7) or a --name'd channel (exact,\n"
+"                         case-sensitive). All clauses must hold at once (AND).\n"
+"                         COND: R rising edge, F falling edge, 1 high, 0 low,\n"
+"                               E either edge, X don't care.\n"
+"                         Normally use one edge clause plus any level clauses:\n"
+"                         it fires on the sample where the edge occurs while\n"
+"                         every level clause holds.\n"
+"                         Example: -t \"3=F\" or -t \"CS#=F,CLK=1\".\n"
+"                         Without --trigger, recording starts immediately.\n"
+"      --trigger-pos PCT  percent of the N samples recorded before the trigger,\n"
+"                         0-100 (default 0). The trigger sample is at index\n"
+"                         about N*PCT/100, e.g. -n 1M --trigger-pos 25 puts it\n"
+"                         near sample 250000 (CSV line 250003).\n"
+"  -T, --timeout SEC      stop after SEC seconds (default 30; 0 = never) and\n"
+"                         exit with status 2. The clock starts when the capture\n"
+"                         starts and covers the wait for the trigger plus the\n"
+"                         recording (N / RATE), so allow for both; for a rare\n"
+"                         event use -T 0 or a limit well beyond the wait.\n"
+"\n"
+"OUTPUT\n"
+"  -f, --format FMT       csv (default) or vcd. Not inferred from the filename.\n"
+"  -o, --output FILE      output path, or '-' for stdout (default)\n"
+"\n"
+"  CSV: line 1 is \"; samplerate=HZ\", line 2 is a header of channel names\n"
+"  (a channel without a name is shown by its index), then one line per sample\n"
+"  with a 0/1 column per recorded channel in ascending index order. Sample k\n"
+"  is on line k+3, at time k / samplerate seconds. A file with only the two\n"
+"  header lines recorded no samples. Example:\n"
+"      ; samplerate=10000000\n"
+"      SCL,SDA\n"
+"      1,1\n"
+"      1,0\n"
+"  VCD: standard value change dump (for GTKWave, PulseView, sigrok, etc.).\n"
+"  $timescale is one sample period (e.g. 100000 ps at 10M), so timestamp #k\n"
+"  is sample k; signals are named after the channels.\n"
+"  Files written after a timeout or Ctrl-C are complete and well formed.\n"
+"\n"
+"CONFIG FILE\n"
+"  -C, --config FILE      read options from FILE, then apply the command line\n"
+"                         on top (command-line options win; a command-line\n"
+"                         --name replaces the file's name for that index only).\n"
+"                         FILE has one \"key = value\" per line; keys are the\n"
+"                         long option names without '--'.\n"
+"                         The value is everything after the first '=', trimmed,\n"
+"                         unquoted (so \"name = 4=CS#\" and \"trigger = CS#=F\"\n"
+"                         work). Switches (demo, list, rates, verbose) take\n"
+"                         true/false. A line starting with '#' or ';', or text\n"
+"                         after \" #\" or \" ;\", is a comment.\n"
+"                         Example:\n"
+"                             channels   = 4-7\n"
+"                             name       = 4=CS#\n"
+"                             name       = 5=CLK\n"
+"                             samplerate = 20M   # 10x the SPI clock\n"
+"                             trigger    = CS#=F\n"
+"                             timeout    = 0\n"
+"                             format     = vcd\n"
+"                             output     = spi.vcd\n"
+"\n"
+"OTHER\n"
+"      --res-dir PATH     directory containing res/ (device firmware) and demo/.\n"
+"                         Found automatically for installed and in-tree\n"
+"                         builds; needed only if those files were moved. Also\n"
+"                         settable with $DSLOGIC_CLI_RES_DIR.\n"
+"  -v, --verbose          print progress and driver messages to stderr\n"
 "  -h, --help             show this help\n"
 "\n"
-"Config-file keys match the long option names (without '--'); 'name' may appear\n"
-"multiple times. Command-line options override the config file.\n");
+"DEMO DEVICE (--demo)\n"
+"  For trying the tool and testing parsers without hardware. It replays a fixed\n"
+"  16-channel recording: always 131072 samples at 25 MHz, whatever -n or -c\n"
+"  say (-c only picks the columns). Channels 0, 1, 5, 9, 12-15 are pre-named\n"
+"  SDA, SCL, UART, CAN-FD, CLK, CS#, MOSI, MISO; --name overrides them. Omit\n"
+"  -r or use -r 25M (other rates exit with status 1); --threshold and\n"
+"  --trigger have no effect.\n"
+"\n"
+"EXAMPLES\n"
+"  dslogic-cli --list\n"
+"  dslogic-cli -d 1 --rates\n"
+"  dslogic-cli -c 0-7 -r 10M -n 1M --threshold 1.6 -o capture.csv\n"
+"  dslogic-cli -c 0,1 --name \"0=SCL,1=SDA\" -r 4M -n 2M -t \"SDA=F,SCL=1\" \\\n"
+"              --trigger-pos 10 -T 60 -f vcd -o i2c.vcd\n"
+"  dslogic-cli --demo -c 0-3 -o - | head\n",
+    f);
 }
 
 /* ---------------------------------------------------------------- */
@@ -507,11 +722,12 @@ int main(int argc, char **argv)
     if (cfg && load_config(&opts, cfg) != 0)
         return 1;
 
-    enum { O_DEMO = 1000, O_TRIGPOS, O_RESDIR, O_THRESHOLD, O_NAME };
+    enum { O_DEMO = 1000, O_TRIGPOS, O_RESDIR, O_THRESHOLD, O_NAME, O_RATES };
     static const struct option longopts[] = {
         {"config",      required_argument, 0, 'C'},
         {"list",        no_argument,       0, 'l'},
         {"device",      required_argument, 0, 'd'},
+        {"rates",       no_argument,       0, O_RATES},
         {"demo",        no_argument,       0, O_DEMO},
         {"channels",    required_argument, 0, 'c'},
         {"name",        required_argument, 0, O_NAME},
@@ -537,6 +753,7 @@ int main(int argc, char **argv)
         case 'l': rc = set_opt(&opts, "list", NULL); break;
         case 'd': rc = set_opt(&opts, "device", optarg); break;
         case O_DEMO: rc = set_opt(&opts, "demo", NULL); break;
+        case O_RATES: rc = set_opt(&opts, "rates", NULL); break;
         case 'c': rc = set_opt(&opts, "channels", optarg); break;
         case O_NAME: rc = set_opt(&opts, "name", optarg); break;
         case 'r': rc = set_opt(&opts, "samplerate", optarg); break;
@@ -550,7 +767,9 @@ int main(int argc, char **argv)
         case O_RESDIR: rc = set_opt(&opts, "res-dir", optarg); break;
         case 'v': rc = set_opt(&opts, "verbose", NULL); break;
         case 'h': usage(stdout); return 0;
-        default: usage(stderr); return 1;
+        default:
+            fprintf(stderr, "Run 'dslogic-cli --help' for usage.\n");
+            return 1;
         }
         if (rc != 0)
             return 1;
@@ -580,6 +799,8 @@ int main(int argc, char **argv)
     const char *base = resolve_res_dir(opt_resdir);
     char fwdir[600];
     snprintf(fwdir, sizeof(fwdir), "%s/res", base);
+    /* Library chatter only with -v; its errors are always shown. */
+    ds_log_level(opt_verbose ? XLOG_LEVEL_INFO : XLOG_LEVEL_ERR);
     if (ds_lib_init() != SR_OK) {
         fprintf(stderr, "dslogic-cli: ds_lib_init failed\n");
         return 1;
@@ -601,60 +822,70 @@ int main(int argc, char **argv)
         goto out_exit;
     }
 
+    /*
+     * The library always registers its built-in demo device alongside real
+     * hardware. Show and select only one kind: real devices normally, the demo
+     * device only with --demo. Device indexes count within that filtered list.
+     */
+    int *avail = g_new0(int, count > 0 ? count : 1);
+    int navail = 0;
+    for (int i = 0; i < count; i++) {
+        int is_demo = (list[i].dev_type == DEV_TYPE_DEMO);
+        int is_file = (list[i].dev_type == DEV_TYPE_FILELOG);
+        if (opt_demo ? is_demo : (!is_demo && !is_file))
+            avail[navail++] = i;
+    }
+
     if (opt_list) {
-        printf("Detected %d device(s):\n", count);
-        for (int i = 0; i < count; i++)
-            printf("  [%d] %s\n", i, list[i].name);
-        if (count == 0)
+        printf("Detected %d %s device(s):\n", navail,
+               opt_demo ? "demo" : "hardware");
+        for (int i = 0; i < navail; i++)
+            printf("  [%d] %s\n", i, list[avail[i]].name);
+        if (navail == 0)
             printf("  (none)\n");
         ret = 0;
         goto out_free_list;
     }
 
-    if (count == 0) {
-        fprintf(stderr, "dslogic-cli: no devices found "
-                "(use --demo to test without hardware)\n");
-        goto out_free_list;
-    }
-
-    /*
-     * Device selection. The demo virtual device is normally the last entry; for
-     * --demo prefer the device whose name contains "demo", else fall back to
-     * the requested index.
-     */
-    int sel = opt_device;
-    if (opt_demo) {
-        sel = -1;
-        for (int i = 0; i < count; i++) {
-            char nm[160];
-            int j;
-            for (j = 0; list[i].name[j] && j < 159; j++)
-                nm[j] = (char)tolower((unsigned char)list[i].name[j]);
-            nm[j] = '\0';
-            if (strstr(nm, "demo")) { sel = i; break; }
-        }
-        if (sel < 0) {
+    if (navail == 0) {
+        if (opt_demo)
             fprintf(stderr, "dslogic-cli: no demo device available\n");
-            goto out_free_list;
-        }
-    }
-    if (sel < 0 || sel >= count) {
-        fprintf(stderr, "dslogic-cli: device index %d out of range (0..%d)\n",
-                sel, count - 1);
+        else
+            fprintf(stderr, "dslogic-cli: no DSLogic device found (check the "
+                    "USB connection and permissions; use --demo to test "
+                    "without hardware)\n");
         goto out_free_list;
     }
+    if (opt_device < 0 || opt_device >= navail) {
+        fprintf(stderr, "dslogic-cli: device index %d out of range (0..%d); "
+                "run with --list\n", opt_device, navail - 1);
+        goto out_free_list;
+    }
+    int sel = avail[opt_device];
 
     if (ds_active_device(list[sel].handle) != SR_OK) {
-        fprintf(stderr, "dslogic-cli: failed to activate device %d\n", sel);
+        fprintf(stderr, "dslogic-cli: failed to activate device %d\n", opt_device);
         goto out_free_list;
     }
     if (opt_verbose)
         fprintf(stderr, "dslogic-cli: using device [%d] %s\n",
-                sel, list[sel].name);
+                opt_device, list[sel].name);
 
     if (ds_get_actived_device_mode() != LOGIC) {
         fprintf(stderr, "dslogic-cli: device is not in LOGIC mode "
                 "(this tool only captures digital logic)\n");
+        goto out_release;
+    }
+
+    if (opts.rates) {
+        GSList *chl = ds_get_actived_device_channels();
+        printf("[%d] %s\n", opt_device, list[sel].name);
+        printf("  channels: %d (0-%d)\n", (int)g_slist_length(chl),
+               (int)g_slist_length(chl) - 1);
+        printf("  samplerates:");
+        print_rates(stdout);
+        printf("\n");
+        ret = 0;
         goto out_release;
     }
 
@@ -678,8 +909,9 @@ int main(int argc, char **argv)
     if (opt_channels) {
         int n = parse_channels(opt_channels, enmask, total_ch);
         if (n < 0) {
-            fprintf(stderr, "dslogic-cli: bad --channels spec '%s'\n",
-                    opt_channels);
+            fprintf(stderr, "dslogic-cli: bad --channels spec '%s' (use "
+                    "indexes and ranges like 0,2,4-7; this device has "
+                    "channels 0-%d)\n", opt_channels, total_ch - 1);
             goto out_release;
         }
     } else {
@@ -695,15 +927,21 @@ int main(int argc, char **argv)
     }
 
     /* ---- acquisition config ---- */
+    if (opt_samplerate && check_samplerate(opt_samplerate) != 0)
+        goto out_release;
+    if (opt_demo && opt_samples)
+        fprintf(stderr, "dslogic-cli: note: the demo device replays a fixed "
+                "recording; --samples is ignored\n");
     if (opt_samplerate)
         ds_set_actived_device_config(NULL, NULL, SR_CONF_SAMPLERATE,
                                      g_variant_new_uint64(opt_samplerate));
     if (opt_samples)
         ds_set_actived_device_config(NULL, NULL, SR_CONF_LIMIT_SAMPLES,
                                      g_variant_new_uint64(opt_samples));
-    if (opt_have_threshold)
+    /* Always program the threshold (default 1.0 V) so runs are repeatable. */
+    if (!opt_demo)
         ds_set_actived_device_config(NULL, NULL, SR_CONF_VTH,
-                                     g_variant_new_double(opt_threshold));
+                g_variant_new_double(opt_have_threshold ? opt_threshold : 1.0));
 
     /* ---- trigger config ---- */
     if (opt_trigger) {
@@ -767,7 +1005,10 @@ int main(int argc, char **argv)
                 (unsigned long long)opt_samples, g_cap.num_channels,
                 (unsigned long long)g_cap.samplerate);
 
-    /* Wait for completion, honoring the timeout. */
+    /* Wait for completion, honoring the timeout and Ctrl-C. */
+    int timed_out = 0;
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
     {
         long waited_us = 0;
         const long step_us = 20000; /* 20 ms */
@@ -775,9 +1016,16 @@ int main(int argc, char **argv)
         while (!g_collect_done) {
             usleep(step_us);
             waited_us += step_us;
+            if (g_interrupted) {
+                fprintf(stderr, "dslogic-cli: interrupted; stopping and "
+                        "writing what was recorded\n");
+                ds_stop_collect();
+                break;
+            }
             if (opt_timeout > 0 && waited_us >= limit_us) {
-                fprintf(stderr, "dslogic-cli: timeout after %d s; stopping\n",
-                        opt_timeout);
+                fprintf(stderr, "dslogic-cli: timeout after %d s; stopping and "
+                        "writing what was recorded\n", opt_timeout);
+                timed_out = 1;
                 ds_stop_collect();
                 break;
             }
@@ -823,11 +1071,12 @@ int main(int argc, char **argv)
         }
     }
 
-    ret = 0;
+    ret = g_interrupted ? 130 : timed_out ? 2 : 0;
 
 out_release:
     ds_release_actived_device();
 out_free_list:
+    g_free(avail);
     free(list);
 out_exit:
     cap_free(&g_cap);

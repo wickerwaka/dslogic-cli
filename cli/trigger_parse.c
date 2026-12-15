@@ -108,10 +108,10 @@ static int parse_clause(char *clause, const char (*names)[CAP_NAME_LEN],
 
     idx = resolve_channel(key, names, nchan);
     if (idx < 0)
-        return -1;
+        return -2;
 
     if (cond_to_char(val, char_out) != 0)
-        return -1;
+        return -3;
 
     *idx_out = idx;
     return 0;
@@ -148,9 +148,21 @@ int trigger_parse_simple(const char *spec, int pos_percent,
         while (*clause == ' ')
             clause++;
 
-        if (parse_clause(clause, names, nchan, &idx, &ch) != 0) {
-            fprintf(stderr, "dslogic-cli: invalid trigger clause: '%s'\n",
-                    clause);
+        char orig[CAP_NAME_LEN + 32];
+        snprintf(orig, sizeof(orig), "%s", clause);
+        int perr = parse_clause(clause, names, nchan, &idx, &ch);
+        if (perr != 0) {
+            if (perr == -2)
+                fprintf(stderr, "dslogic-cli: invalid trigger clause '%s': "
+                        "'%s' is not a channel index or --name'd channel "
+                        "(names are case-sensitive)\n", orig, clause);
+            else if (perr == -3)
+                fprintf(stderr, "dslogic-cli: invalid trigger clause '%s': "
+                        "condition must be R, F, 1, 0, E or X\n", orig);
+            else
+                fprintf(stderr, "dslogic-cli: invalid trigger clause '%s': "
+                        "expected CHANNEL=CONDITION, e.g. 0=R or SCL=F\n",
+                        orig);
             free(buf);
             return -1;
         }

@@ -11,10 +11,12 @@ Dependencies: CMake 3.10+, pkg-config, glib-2.0, libusb-1.0, zlib.
 ```sh
 cmake -S . -B build
 cmake --build build
-./build/dslogic-cli --demo -n 1k -T 5 -o /tmp/demo.csv
+./build/dslogic-cli --demo -T 5 -o /tmp/demo.csv
 ```
 
 Every change needs a clean build and a hardware-free demo capture (CSV, and `-f vcd` when output code changes); inspect the output.
+
+The `--help` text (`usage()` in `cli/dslogic-cli.c`) is the tool's primary documentation and is aimed at agents as well as people: keep it accurate, under 80 columns, and copy it into the Usage section of `README.md` when it changes.
 
 ## Coding Style
 
