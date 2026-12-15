@@ -149,7 +149,7 @@ int trigger_parse_simple(const char *spec, int pos_percent,
             clause++;
 
         if (parse_clause(clause, names, nchan, &idx, &ch) != 0) {
-            fprintf(stderr, "dsl-capture: invalid trigger clause: '%s'\n",
+            fprintf(stderr, "dslogic-cli: invalid trigger clause: '%s'\n",
                     clause);
             free(buf);
             return -1;

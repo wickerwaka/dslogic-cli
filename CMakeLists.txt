@@ -40,7 +40,7 @@ endif()
 option(INSTALL_UDEV_RULES "Install the DreamSourceLab udev rules (Linux)" ${_udev_default})
 
 # Resource data (firmware/bitstreams in res/, demo samples in demo/) is
-# installed here and located at runtime by dsl-capture.
+# installed here and located at runtime by dslogic-cli.
 set(DSLOGIC_CLI_DATA_DIR "${CMAKE_INSTALL_FULL_DATADIR}/dslogic-cli")
 
 #===============================================================================
@@ -101,17 +101,17 @@ set(common_SOURCES
 )
 
 set(cli_SOURCES
-	cli/dsl-capture.c
+	cli/dslogic-cli.c
 	cli/output_csv.c
 	cli/output_vcd.c
 	cli/trigger_parse.c
 )
 
 #===============================================================================
-#= dsl-capture
+#= dslogic-cli
 #-------------------------------------------------------------------------------
 
-add_executable(dsl-capture
+add_executable(dslogic-cli
 	${cli_SOURCES}
 	${libsigrok4DSL_SOURCES}
 	${common_SOURCES}
@@ -119,12 +119,12 @@ add_executable(dsl-capture
 
 # The vendored libsigrok4DSL code predates modern compilers; GNU C11 with these
 # diagnostics relaxed lets it build on current GCC/Clang.
-set_target_properties(dsl-capture PROPERTIES
+set_target_properties(dslogic-cli PROPERTIES
 	C_STANDARD 11
 	C_EXTENSIONS ON
 	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
-target_compile_options(dsl-capture PRIVATE
+target_compile_options(dslogic-cli PRIVATE
 	-Wall
 	-Wno-implicit-function-declaration
 	-Wno-int-conversion
@@ -132,7 +132,7 @@ target_compile_options(dsl-capture PRIVATE
 	-Wno-sign-compare
 )
 
-target_include_directories(dsl-capture PRIVATE
+target_include_directories(dslogic-cli PRIVATE
 	${CMAKE_SOURCE_DIR}/libsigrok4DSL
 	${CMAKE_SOURCE_DIR}/common
 	${GLIB_INCLUDE_DIRS}
@@ -140,7 +140,7 @@ target_include_directories(dsl-capture PRIVATE
 	${ZLIB_INCLUDE_DIRS}
 )
 
-target_compile_definitions(dsl-capture PRIVATE
+target_compile_definitions(dslogic-cli PRIVATE
 	# Expose POSIX/GNU declarations (strdup, strtok_r, ...).
 	_GNU_SOURCE
 	DSLOGIC_CLI_SOURCE_RES="${CMAKE_SOURCE_DIR}"
@@ -148,8 +148,8 @@ target_compile_definitions(dsl-capture PRIVATE
 	DSLOGIC_CLI_VERSION="${PROJECT_VERSION}"
 )
 
-target_link_directories(dsl-capture PRIVATE ${GLIB_LIBRARY_DIRS})
-target_link_libraries(dsl-capture PRIVATE
+target_link_directories(dslogic-cli PRIVATE ${GLIB_LIBRARY_DIRS})
+target_link_libraries(dslogic-cli PRIVATE
 	${GLIB_LIBRARIES}
 	${LIBUSB_1_LIBRARIES}
 	ZLIB::ZLIB
@@ -161,7 +161,7 @@ target_link_libraries(dsl-capture PRIVATE
 #= Installation
 #-------------------------------------------------------------------------------
 
-install(TARGETS dsl-capture DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS dslogic-cli DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY res demo DESTINATION ${CMAKE_INSTALL_DATADIR}/dslogic-cli)
 
 if(INSTALL_UDEV_RULES)

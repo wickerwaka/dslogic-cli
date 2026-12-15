@@ -1,6 +1,6 @@
 # dslogic-cli
 
-`dsl-capture` is a standalone, Qt-free command-line tool that captures logic
+`dslogic-cli` is a standalone, Qt-free command-line tool that captures logic
 (digital) data from DreamSourceLab **DSLogic** devices and writes it to **CSV**
 or **VCD**. It drives the high-level `ds_*` C API of `libsigrok4DSL`, the same
 device library the [DSView](https://github.com/DreamSourceLab/DSView) GUI uses,
@@ -11,7 +11,7 @@ contains. It carries only what the CLI needs:
 
 | Path | Contents |
 |------|----------|
-| `cli/` | the `dsl-capture` tool |
+| `cli/` | the `dslogic-cli` tool |
 | `libsigrok4DSL/` | device discovery, capture and hardware drivers (from DSView) |
 | `common/` | shared C utilities: logging, minizip (from DSView) |
 | `res/` | DSLogic/DSCope firmware and FPGA bitstreams |
@@ -26,9 +26,9 @@ on Debian/Ubuntu: `apt install cmake pkg-config libglib2.0-dev libusb-1.0-0-dev 
 
 ```sh
 cmake -S . -B build
-cmake --build build          # binary -> build/dsl-capture
-./build/dsl-capture --demo -n 1k -o demo.csv   # hardware-free smoke test
-cmake --install build        # installs bin/dsl-capture and share/dslogic-cli/
+cmake --build build          # binary -> build/dslogic-cli
+./build/dslogic-cli --demo -n 1k -o demo.csv   # hardware-free smoke test
+cmake --install build        # installs bin/dslogic-cli and share/dslogic-cli/
 ```
 
 On Linux the udev rules are installed too (disable with
@@ -38,7 +38,7 @@ reload them with `sudo udevadm control --reload` and replug the device.
 ## Usage
 
 ```
-dsl-capture [options]
+dslogic-cli [options]
 
   -C, --config FILE      read options from a config file (see below)
   -l, --list             list detected devices and exit
@@ -69,7 +69,7 @@ separates entries, and a newline). The names are applied to the device, used as
 the CSV/VCD column headers, and can be referenced in `--trigger`.
 
 ```sh
-dsl-capture -c 0-7 --name "0=SCL,1=SDA,5=UART/TX" --name "6=IRQ#" ...
+dslogic-cli -c 0-7 --name "0=SCL,1=SDA,5=UART/TX" --name "6=IRQ#" ...
 ```
 
 ### Trigger conditions (`--trigger`)
@@ -121,25 +121,25 @@ name = 6=IRQ#
 ```
 
 ```sh
-dsl-capture --config capture.conf            # run entirely from the file
-dsl-capture --config capture.conf -o run2.vcd   # override just the output
+dslogic-cli --config capture.conf            # run entirely from the file
+dslogic-cli --config capture.conf -o run2.vcd   # override just the output
 ```
 
 ### Examples
 
 ```sh
 # List devices
-dsl-capture --list
+dslogic-cli --list
 
 # Capture 1M samples on D0..D7 at 16 MHz to CSV
-dsl-capture -d 0 -c 0-7 -r 16M -n 1M -f csv -o cap.csv
+dslogic-cli -d 0 -c 0-7 -r 16M -n 1M -f csv -o cap.csv
 
 # Name channels and trigger by name: rising SCL while SDA high, 10% pre-trigger
-dsl-capture -c 0-7 -r 16M -n 1M --name "0=SCL,1=SDA" \
+dslogic-cli -c 0-7 -r 16M -n 1M --name "0=SCL,1=SDA" \
             -t "SCL=R,SDA=1" --trigger-pos 10 -f vcd -o cap.vcd
 
 # Smoke-test without hardware using the demo driver
-dsl-capture --demo -c 0-7 -r 1M -f csv -o demo.csv
+dslogic-cli --demo -c 0-7 -r 1M -f csv -o demo.csv
 ```
 
 ## Resource directory

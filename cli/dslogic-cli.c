@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
- * dsl-capture: headless logic-analyzer capture for DreamSourceLab DSLogic
+ * dslogic-cli: headless logic-analyzer capture for DreamSourceLab DSLogic
  * devices. Drives the same high-level ds_* C API that the DSView GUI uses,
  * with no Qt dependency, and writes the captured logic samples to CSV or VCD.
  */
@@ -96,7 +96,7 @@ void cap_free(capture_t *c)
 static void on_event(int event)
 {
     if (g_verbose)
-        fprintf(stderr, "dsl-capture: event %d\n", event);
+        fprintf(stderr, "dslogic-cli: event %d\n", event);
 
     switch (event) {
     case DS_EV_COLLECT_TASK_END:
@@ -122,13 +122,13 @@ static void on_data(const struct sr_dev_inst *sdi,
     case SR_DF_LOGIC: {
         const struct sr_datafeed_logic *logic = packet->payload;
         if (logic->format != LA_CROSS_DATA) {
-            fprintf(stderr, "dsl-capture: unsupported logic format %d\n",
+            fprintf(stderr, "dslogic-cli: unsupported logic format %d\n",
                     logic->format);
             g_collect_error = 1;
             return;
         }
         if (cap_append(&g_cap, logic->data, logic->length) != 0) {
-            fprintf(stderr, "dsl-capture: out of memory buffering samples\n");
+            fprintf(stderr, "dslogic-cli: out of memory buffering samples\n");
             g_collect_error = 1;
         }
         break;
@@ -142,7 +142,7 @@ static void on_data(const struct sr_dev_inst *sdi,
         break;
     }
     case SR_DF_OVERFLOW:
-        fprintf(stderr, "dsl-capture: warning: data overflow\n");
+        fprintf(stderr, "dslogic-cli: warning: data overflow\n");
         break;
     default:
         break;
@@ -292,7 +292,7 @@ static int parse_names(struct options *o, const char *spec)
             clause++;
         eq = strchr(clause, '=');
         if (!eq) {
-            fprintf(stderr, "dsl-capture: bad name spec (need IDX=NAME): '%s'\n",
+            fprintf(stderr, "dslogic-cli: bad name spec (need IDX=NAME): '%s'\n",
                     clause);
             free(buf);
             return -1;
@@ -304,7 +304,7 @@ static int parse_names(struct options *o, const char *spec)
             key += 2;
         idx = strtol(key, &endp, 10);
         if (key == endp || *endp != '\0' || idx < 0 || idx >= CAP_MAX_CHANNELS) {
-            fprintf(stderr, "dsl-capture: bad channel index in name spec: '%s'\n",
+            fprintf(stderr, "dslogic-cli: bad channel index in name spec: '%s'\n",
                     clause);
             free(buf);
             return -1;
@@ -338,13 +338,13 @@ static int set_opt(struct options *o, const char *key, const char *val)
         o->have_channels = 1;
     } else if (!strcmp(key, "samplerate")) {
         if (!val || parse_si(val, &o->samplerate)) {
-            fprintf(stderr, "dsl-capture: bad samplerate: '%s'\n", val ? val : "");
+            fprintf(stderr, "dslogic-cli: bad samplerate: '%s'\n", val ? val : "");
             return -1;
         }
         o->have_samplerate = 1;
     } else if (!strcmp(key, "samples")) {
         if (!val || parse_si(val, &o->samples)) {
-            fprintf(stderr, "dsl-capture: bad samples: '%s'\n", val ? val : "");
+            fprintf(stderr, "dslogic-cli: bad samples: '%s'\n", val ? val : "");
             return -1;
         }
         o->have_samples = 1;
@@ -369,13 +369,13 @@ static int set_opt(struct options *o, const char *key, const char *val)
         if (!val || parse_names(o, val))
             return -1;
     } else {
-        fprintf(stderr, "dsl-capture: unknown option '%s'\n", key);
+        fprintf(stderr, "dslogic-cli: unknown option '%s'\n", key);
         return -1;
     }
     return 0;
 
 badbool:
-    fprintf(stderr, "dsl-capture: option '%s' wants a boolean, got '%s'\n",
+    fprintf(stderr, "dslogic-cli: option '%s' wants a boolean, got '%s'\n",
             key, val);
     return -1;
 }
@@ -406,7 +406,7 @@ static int load_config(struct options *o, const char *path)
     int lineno = 0, rc = 0;
 
     if (!f) {
-        fprintf(stderr, "dsl-capture: cannot open config '%s': %s\n",
+        fprintf(stderr, "dslogic-cli: cannot open config '%s': %s\n",
                 path, strerror(errno));
         return -1;
     }
@@ -418,7 +418,7 @@ static int load_config(struct options *o, const char *path)
             continue;
         eq = strchr(s, '=');
         if (!eq) {
-            fprintf(stderr, "dsl-capture: %s:%d: expected key=value\n",
+            fprintf(stderr, "dslogic-cli: %s:%d: expected key=value\n",
                     path, lineno);
             rc = -1;
             break;
@@ -427,12 +427,12 @@ static int load_config(struct options *o, const char *path)
         key = trim(s);
         val = trim(eq + 1);
         if (!strcmp(key, "config")) {
-            fprintf(stderr, "dsl-capture: %s:%d: nested 'config' ignored\n",
+            fprintf(stderr, "dslogic-cli: %s:%d: nested 'config' ignored\n",
                     path, lineno);
             continue;
         }
         if (set_opt(o, key, val) != 0) {
-            fprintf(stderr, "dsl-capture: %s:%d: bad option\n", path, lineno);
+            fprintf(stderr, "dslogic-cli: %s:%d: bad option\n", path, lineno);
             rc = -1;
             break;
         }
@@ -459,7 +459,7 @@ static const char *find_config_arg(int argc, char **argv)
 static void usage(FILE *f)
 {
     fprintf(f,
-"Usage: dsl-capture [options]\n"
+"Usage: dslogic-cli [options]\n"
 "\n"
 "Headless logic capture for DreamSourceLab DSLogic devices.\n"
 "\n"
@@ -572,7 +572,7 @@ int main(int argc, char **argv)
     g_verbose = opt_verbose;
 
     if (strcmp(opt_format, "csv") && strcmp(opt_format, "vcd")) {
-        fprintf(stderr, "dsl-capture: format must be csv or vcd\n");
+        fprintf(stderr, "dslogic-cli: format must be csv or vcd\n");
         return 1;
     }
 
@@ -581,7 +581,7 @@ int main(int argc, char **argv)
     char fwdir[600];
     snprintf(fwdir, sizeof(fwdir), "%s/res", base);
     if (ds_lib_init() != SR_OK) {
-        fprintf(stderr, "dsl-capture: ds_lib_init failed\n");
+        fprintf(stderr, "dslogic-cli: ds_lib_init failed\n");
         return 1;
     }
     ds_set_firmware_resource_dir(fwdir); /* <base>/res holds .fw/.bin */
@@ -589,15 +589,15 @@ int main(int argc, char **argv)
     ds_set_event_callback(on_event);
     ds_set_datafeed_callback(on_data);
     if (opt_verbose) {
-        fprintf(stderr, "dsl-capture: firmware dir = %s\n", fwdir);
-        fprintf(stderr, "dsl-capture: user data dir = %s\n", base);
+        fprintf(stderr, "dslogic-cli: firmware dir = %s\n", fwdir);
+        fprintf(stderr, "dslogic-cli: user data dir = %s\n", base);
     }
 
     /* ---- enumerate devices ---- */
     struct ds_device_base_info *list = NULL;
     int count = 0;
     if (ds_get_device_list(&list, &count) != SR_OK) {
-        fprintf(stderr, "dsl-capture: failed to enumerate devices\n");
+        fprintf(stderr, "dslogic-cli: failed to enumerate devices\n");
         goto out_exit;
     }
 
@@ -612,7 +612,7 @@ int main(int argc, char **argv)
     }
 
     if (count == 0) {
-        fprintf(stderr, "dsl-capture: no devices found "
+        fprintf(stderr, "dslogic-cli: no devices found "
                 "(use --demo to test without hardware)\n");
         goto out_free_list;
     }
@@ -634,26 +634,26 @@ int main(int argc, char **argv)
             if (strstr(nm, "demo")) { sel = i; break; }
         }
         if (sel < 0) {
-            fprintf(stderr, "dsl-capture: no demo device available\n");
+            fprintf(stderr, "dslogic-cli: no demo device available\n");
             goto out_free_list;
         }
     }
     if (sel < 0 || sel >= count) {
-        fprintf(stderr, "dsl-capture: device index %d out of range (0..%d)\n",
+        fprintf(stderr, "dslogic-cli: device index %d out of range (0..%d)\n",
                 sel, count - 1);
         goto out_free_list;
     }
 
     if (ds_active_device(list[sel].handle) != SR_OK) {
-        fprintf(stderr, "dsl-capture: failed to activate device %d\n", sel);
+        fprintf(stderr, "dslogic-cli: failed to activate device %d\n", sel);
         goto out_free_list;
     }
     if (opt_verbose)
-        fprintf(stderr, "dsl-capture: using device [%d] %s\n",
+        fprintf(stderr, "dslogic-cli: using device [%d] %s\n",
                 sel, list[sel].name);
 
     if (ds_get_actived_device_mode() != LOGIC) {
-        fprintf(stderr, "dsl-capture: device is not in LOGIC mode "
+        fprintf(stderr, "dslogic-cli: device is not in LOGIC mode "
                 "(this tool only captures digital logic)\n");
         goto out_release;
     }
@@ -668,7 +668,7 @@ int main(int argc, char **argv)
     GSList *channels = ds_get_actived_device_channels();
     int total_ch = g_slist_length(channels);
     if (total_ch <= 0) {
-        fprintf(stderr, "dsl-capture: device reports no channels\n");
+        fprintf(stderr, "dslogic-cli: device reports no channels\n");
         goto out_release;
     }
     if (total_ch > CAP_MAX_CHANNELS)
@@ -678,7 +678,7 @@ int main(int argc, char **argv)
     if (opt_channels) {
         int n = parse_channels(opt_channels, enmask, total_ch);
         if (n < 0) {
-            fprintf(stderr, "dsl-capture: bad --channels spec '%s'\n",
+            fprintf(stderr, "dslogic-cli: bad --channels spec '%s'\n",
                     opt_channels);
             goto out_release;
         }
@@ -720,7 +720,7 @@ int main(int argc, char **argv)
         if (tr < 0)
             goto out_release;
         if (opt_verbose)
-            fprintf(stderr, "dsl-capture: trigger %s\n",
+            fprintf(stderr, "dslogic-cli: trigger %s\n",
                     tr ? "enabled" : "(no active condition)");
     }
 
@@ -743,7 +743,7 @@ int main(int argc, char **argv)
             snprintf(g_cap.ch_name[col], CAP_NAME_LEN, "D%d", ch->index);
     }
     if (g_cap.num_channels == 0) {
-        fprintf(stderr, "dsl-capture: no channels enabled\n");
+        fprintf(stderr, "dslogic-cli: no channels enabled\n");
         goto out_release;
     }
 
@@ -758,11 +758,11 @@ int main(int argc, char **argv)
     /* ---- run capture ---- */
     g_collect_done = g_collect_error = 0;
     if (ds_start_collect() != SR_OK) {
-        fprintf(stderr, "dsl-capture: failed to start capture\n");
+        fprintf(stderr, "dslogic-cli: failed to start capture\n");
         goto out_release;
     }
     if (opt_verbose)
-        fprintf(stderr, "dsl-capture: capturing %llu samples on %d channel(s)"
+        fprintf(stderr, "dslogic-cli: capturing %llu samples on %d channel(s)"
                 " @ %llu Hz...\n",
                 (unsigned long long)opt_samples, g_cap.num_channels,
                 (unsigned long long)g_cap.samplerate);
@@ -776,7 +776,7 @@ int main(int argc, char **argv)
             usleep(step_us);
             waited_us += step_us;
             if (opt_timeout > 0 && waited_us >= limit_us) {
-                fprintf(stderr, "dsl-capture: timeout after %d s; stopping\n",
+                fprintf(stderr, "dslogic-cli: timeout after %d s; stopping\n",
                         opt_timeout);
                 ds_stop_collect();
                 break;
@@ -788,7 +788,7 @@ int main(int argc, char **argv)
     }
 
     if (g_collect_error) {
-        fprintf(stderr, "dsl-capture: capture ended with an error\n");
+        fprintf(stderr, "dslogic-cli: capture ended with an error\n");
         goto out_release;
     }
 
@@ -797,7 +797,7 @@ int main(int argc, char **argv)
         g_cap.sample_count =
             (g_cap.len * 8ULL) / (uint64_t)g_cap.num_channels;
     if (opt_verbose)
-        fprintf(stderr, "dsl-capture: captured %llu samples (%llu bytes)\n",
+        fprintf(stderr, "dslogic-cli: captured %llu samples (%llu bytes)\n",
                 (unsigned long long)g_cap.sample_count,
                 (unsigned long long)g_cap.len);
 
@@ -807,7 +807,7 @@ int main(int argc, char **argv)
         if (strcmp(opt_output, "-") != 0) {
             f = fopen(opt_output, "wb");
             if (!f) {
-                fprintf(stderr, "dsl-capture: cannot open '%s': %s\n",
+                fprintf(stderr, "dslogic-cli: cannot open '%s': %s\n",
                         opt_output, strerror(errno));
                 goto out_release;
             }
@@ -818,7 +818,7 @@ int main(int argc, char **argv)
         if (f != stdout)
             fclose(f);
         if (werr) {
-            fprintf(stderr, "dsl-capture: error writing output\n");
+            fprintf(stderr, "dslogic-cli: error writing output\n");
             goto out_release;
         }
     }
