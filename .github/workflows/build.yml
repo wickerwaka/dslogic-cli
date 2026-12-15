@@ -50,8 +50,10 @@ jobs:
       - name: Install dependencies
         run: brew install glib libusb pkg-config dylibbundler
       - name: Build
+        # No rpaths: dylibbundler points each library at libs/ directly, and
+        # rewriting several Homebrew rpaths to one path makes dyld abort.
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON
           cmake --build build -j4
       - name: Package
         run: |
