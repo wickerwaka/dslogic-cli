@@ -105,6 +105,7 @@ set(cli_SOURCES
 	cli/output_csv.c
 	cli/output_vcd.c
 	cli/trigger_parse.c
+	cli/capture_mode.c
 )
 
 #===============================================================================

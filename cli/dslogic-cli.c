@@ -35,11 +35,15 @@
 #include "../libsigrok4DSL/libsigrok.h"
 #include "output.h"
 #include "trigger_parse.h"
+#include "capture_mode.h"
 
 /* ---- global capture state shared with the datafeed callback ---- */
 static capture_t g_cap;
 static volatile int g_collect_done;   /* set by event callback */
 static volatile int g_collect_error;
+/* Record the trigger position only when --trigger was given: hardware also
+   reports position 0 for an untriggered capture. */
+static int g_want_trigger;
 static volatile sig_atomic_t g_interrupted;  /* Ctrl-C / SIGTERM */
 
 static void on_signal(int sig)
@@ -63,6 +67,7 @@ struct options {
     int have_channels;   char channels[256];
     int have_trigger;    char trigger[512];
     char format[8];
+    char mode[8];        /* auto, stream or buffer */
     char output[1024];
     int have_resdir;     char resdir[1024];
     char names[CAP_MAX_CHANNELS][CAP_NAME_LEN];
@@ -143,7 +148,7 @@ static void on_data(const struct sr_dev_inst *sdi,
     }
     case SR_DF_TRIGGER: {
         const struct ds_trigger_pos *tp = packet->payload;
-        if (tp && (tp->status & 0x01)) {
+        if (tp && (tp->status & 0x01) && g_want_trigger) {
             g_cap.has_trigger = 1;
             g_cap.trig_pos = tp->real_pos;
         }
@@ -233,18 +238,6 @@ static int parse_channels(const char *s, uint8_t *mask, int maxch)
 /* ---------------------------------------------------------------- */
 /* samplerate validation                                             */
 /* ---------------------------------------------------------------- */
-static void fmt_rate(uint64_t hz, char *buf, size_t len)
-{
-    if (hz >= 1000000000ULL && hz % 1000000000ULL == 0)
-        snprintf(buf, len, "%lluG", (unsigned long long)(hz / 1000000000ULL));
-    else if (hz >= 1000000ULL && hz % 1000000ULL == 0)
-        snprintf(buf, len, "%lluM", (unsigned long long)(hz / 1000000ULL));
-    else if (hz >= 1000ULL && hz % 1000ULL == 0)
-        snprintf(buf, len, "%lluk", (unsigned long long)(hz / 1000ULL));
-    else
-        snprintf(buf, len, "%llu", (unsigned long long)hz);
-}
-
 /*
  * Check a requested samplerate against the rates the active device reports
  * for its current channel configuration. Returns 0 if supported (or if the
@@ -446,6 +439,14 @@ static int set_opt(struct options *o, const char *key, const char *val)
         o->trigpos = atoi(val ? val : "0");
     } else if (!strcmp(key, "timeout")) {
         o->timeout = atoi(val ? val : "0");
+    } else if (!strcmp(key, "mode")) {
+        if (!val || (strcmp(val, "auto") && strcmp(val, "stream") &&
+                     strcmp(val, "buffer"))) {
+            fprintf(stderr, "dslogic-cli: --mode must be auto, stream or "
+                    "buffer, not '%s'\n", val ? val : "");
+            return -1;
+        }
+        snprintf(o->mode, sizeof(o->mode), "%s", val);
     } else if (!strcmp(key, "format")) {
         snprintf(o->format, sizeof(o->format), "%s", val ? val : "");
     } else if (!strcmp(key, "output")) {
@@ -578,8 +579,9 @@ static void usage(FILE *f)
 "  -d, --device N         use device N (0-based index from --list; default 0).\n"
 "                         Indexes follow USB detection order, so with several\n"
 "                         devices check --list rather than assuming.\n"
-"      --rates            print the selected device's channel count and valid\n"
-"                         samplerates, and exit (combine with -d or --demo)\n"
+"      --rates            print the selected device's channels, samplerates\n"
+"                         and capture modes (see CAPTURE MODES), and exit.\n"
+"                         Combine with -d or --demo.\n"
 "      --demo             use the built-in demo device instead of hardware (see\n"
 "                         DEMO DEVICE); it is never used or listed otherwise\n"
 "\n"
@@ -600,20 +602,44 @@ static void usage(FILE *f)
 "                         at 4-10x the fastest signal frequency (e.g. 10M-20M\n"
 "                         for a 2 MHz clock, 1M-2M for 115200 baud UART), and\n"
 "                         fast enough that the shortest pulse spans several\n"
-"                         samples. Valid rates depend on the model and USB\n"
-"                         speed, not on -c: typically\n"
-"                         50k 100k 200k 400k 500k 1M 2M 4M 5M 10M 20M\n"
-"                         (U3Pro32 on USB 3: 100k-10M). Run --rates for the\n"
-"                         exact list. A rate not offered exits with status 1\n"
-"                         and an error listing the valid ones.\n"
+"                         samples. Rates come from a fixed list per model,\n"
+"                         e.g. DSLogic Plus: 50k 100k 200k 400k 500k 1M 2M 4M\n"
+"                         5M 10M 20M 25M 50M 100M 200M 400M. Which rates work\n"
+"                         depends on the channels and N (see CAPTURE MODES);\n"
+"                         run --rates for the exact list. A rate no mode\n"
+"                         offers for your channels exits with status 1 and\n"
+"                         explains why.\n"
 "  -n, --samples N        total samples per channel, including the pre-trigger\n"
 "                         part; suffix k, M or G (x1e3, x1e6, x1e9; any case),\n"
 "                         e.g. 1M. Duration = N / RATE (1M at 10M = 0.1 s).\n"
 "                         Hardware may round N up to its block size, so the\n"
 "                         output can have slightly more samples than asked.\n"
+"                         Buffer modes cap N at memory / enabled channels.\n"
 "      --threshold VOLTS  input threshold in volts for all channels: above it\n"
 "                         reads 1. Use about half the logic supply, e.g. 1.6\n"
 "                         for 3.3 V logic, 0.9 for 1.8 V, 2.5 for 5 V.\n"
+"\n"
+"CAPTURE MODES\n"
+"  A DSLogic captures in one of several modes. Stream modes send samples to\n"
+"  the computer as they are taken: no length limit, but the rate is limited\n"
+"  (typically 20M with 16 channels, more with fewer). Buffer modes record\n"
+"  into the analyzer's memory first: higher rates, but N is limited by memory\n"
+"  and fast modes only have the low-numbered channels. DSLogic Plus example:\n"
+"      stream  channels 0-15            up to 20M\n"
+"      stream  any 3 of channels 0-15   up to 100M\n"
+"      buffer  channels 0-15            up to 100M, N <= 16.8M\n"
+"      buffer  channels 0-3             up to 400M, N <= 67.1M\n"
+"  The mode is chosen for you: the first that fits -c, -r and -n, trying\n"
+"  stream modes before buffer modes and more channels before fewer. Without\n"
+"  -c all channels are requested, which rules out the fast modes, so name\n"
+"  the channels you need. \"-c 0-3 -r 400M\" just works on a Plus, while\n"
+"  \"-c 4-7 -r 400M\" fails (use channels 0-3). If nothing fits, the error\n"
+"  lists every mode and why it does not fit. --rates lists each mode's\n"
+"  channels, rates and depth limit for the connected model.\n"
+"      --mode MODE        auto (default), stream or buffer: consider only that\n"
+"                         kind. Use --mode buffer to record into the\n"
+"                         analyzer's memory even when streaming would fit,\n"
+"                         e.g. if a busy USB bus makes streaming fail.\n"
 "\n"
 "TRIGGER\n"
 "  -t, --trigger SPEC     start recording when a condition is met. SPEC is a\n"
@@ -627,10 +653,12 @@ static void usage(FILE *f)
 "                         every level clause holds.\n"
 "                         Example: -t \"3=F\" or -t \"CS#=F,CLK=1\".\n"
 "                         Without --trigger, recording starts immediately.\n"
-"      --trigger-pos PCT  percent of the N samples recorded before the trigger,\n"
-"                         0-100 (default 0). The trigger sample is at index\n"
-"                         about N*PCT/100, e.g. -n 1M --trigger-pos 25 puts it\n"
-"                         near sample 250000 (CSV line 250003).\n"
+"      --trigger-pos PCT  percent of the N samples to keep from before the\n"
+"                         trigger, 0-100 (default 0), e.g. -n 1M\n"
+"                         --trigger-pos 25 puts the trigger near sample\n"
+"                         250000. The trigger is not held off while that\n"
+"                         part fills, so if it fires sooner it lands earlier.\n"
+"                         The exact index is the CSV's \"; trigger_sample=K\".\n"
 "  -T, --timeout SEC      stop after SEC seconds (default 30; 0 = never) and\n"
 "                         exit with status 2. The clock starts when the capture\n"
 "                         starts and covers the wait for the trigger plus the\n"
@@ -641,12 +669,16 @@ static void usage(FILE *f)
 "  -f, --format FMT       csv (default) or vcd. Not inferred from the filename.\n"
 "  -o, --output FILE      output path, or '-' for stdout (default)\n"
 "\n"
-"  CSV: line 1 is \"; samplerate=HZ\", line 2 is a header of channel names\n"
-"  (a channel without a name is shown by its index), then one line per sample\n"
-"  with a 0/1 column per recorded channel in ascending index order. Sample k\n"
-"  is on line k+3, at time k / samplerate seconds. A file with only the two\n"
-"  header lines recorded no samples. Example:\n"
+"  CSV: line 1 is \"; samplerate=HZ\". With --trigger, line 2 is\n"
+"  \"; trigger_sample=K\", the index of the sample where it fired (absent if\n"
+"  it never fired). Then a header of channel names (a channel without a\n"
+"  name is shown by its index), then one line per sample with a 0/1 column\n"
+"  per recorded channel in ascending index order. Sample k is at time\n"
+"  k / samplerate seconds, on line k+3 (k+4 with the trigger line). Lines\n"
+"  starting with ';' are comments; skip them when parsing. A file with no\n"
+"  0/1 lines recorded no samples. Example:\n"
 "      ; samplerate=10000000\n"
+"      ; trigger_sample=1000\n"
 "      SCL,SDA\n"
 "      1,1\n"
 "      1,0\n"
@@ -689,13 +721,14 @@ static void usage(FILE *f)
 "  16-channel recording: always 131072 samples at 25 MHz, whatever -n or -c\n"
 "  say (-c only picks the columns). Channels 0, 1, 5, 9, 12-15 are pre-named\n"
 "  SDA, SCL, UART, CAN-FD, CLK, CS#, MOSI, MISO; --name overrides them. Omit\n"
-"  -r or use -r 25M (other rates exit with status 1); --threshold and\n"
-"  --trigger have no effect.\n"
+"  -r or use -r 25M (other rates exit with status 1); --threshold,\n"
+"  --trigger and --mode have no effect.\n"
 "\n"
 "EXAMPLES\n"
 "  dslogic-cli --list\n"
 "  dslogic-cli -d 1 --rates\n"
 "  dslogic-cli -c 0-7 -r 10M -n 1M --threshold 1.6 -o capture.csv\n"
+"  dslogic-cli -c 0-3 -r 400M -n 10M -o fast.csv   (buffer mode)\n"
 "  dslogic-cli -c 0,1 --name \"0=SCL,1=SDA\" -r 4M -n 2M -t \"SDA=F,SCL=1\" \\\n"
 "              --trigger-pos 10 -T 60 -f vcd -o i2c.vcd\n"
 "  dslogic-cli --demo -c 0-3 -o - | head\n",
@@ -712,6 +745,7 @@ int main(int argc, char **argv)
     memset(&opts, 0, sizeof(opts));
     opts.timeout = 30;
     snprintf(opts.format, sizeof(opts.format), "%s", "csv");
+    snprintf(opts.mode, sizeof(opts.mode), "%s", "auto");
     snprintf(opts.output, sizeof(opts.output), "%s", "-");
 
     /*
@@ -722,12 +756,13 @@ int main(int argc, char **argv)
     if (cfg && load_config(&opts, cfg) != 0)
         return 1;
 
-    enum { O_DEMO = 1000, O_TRIGPOS, O_RESDIR, O_THRESHOLD, O_NAME, O_RATES };
+    enum { O_DEMO = 1000, O_TRIGPOS, O_RESDIR, O_THRESHOLD, O_NAME, O_RATES, O_MODE };
     static const struct option longopts[] = {
         {"config",      required_argument, 0, 'C'},
         {"list",        no_argument,       0, 'l'},
         {"device",      required_argument, 0, 'd'},
         {"rates",       no_argument,       0, O_RATES},
+        {"mode",        required_argument, 0, O_MODE},
         {"demo",        no_argument,       0, O_DEMO},
         {"channels",    required_argument, 0, 'c'},
         {"name",        required_argument, 0, O_NAME},
@@ -754,6 +789,7 @@ int main(int argc, char **argv)
         case 'd': rc = set_opt(&opts, "device", optarg); break;
         case O_DEMO: rc = set_opt(&opts, "demo", NULL); break;
         case O_RATES: rc = set_opt(&opts, "rates", NULL); break;
+        case O_MODE: rc = set_opt(&opts, "mode", optarg); break;
         case 'c': rc = set_opt(&opts, "channels", optarg); break;
         case O_NAME: rc = set_opt(&opts, "name", optarg); break;
         case 'r': rc = set_opt(&opts, "samplerate", optarg); break;
@@ -877,16 +913,151 @@ int main(int argc, char **argv)
         goto out_release;
     }
 
+    /*
+     * Capture mode. Each DSLogic offers stream modes (samples flow to the host
+     * as they are taken, no length limit) and buffer modes (samples fill
+     * on-board memory first, allowing higher rates). Each mode fixes which
+     * channels exist, how many may be enabled and the samplerates on offer.
+     * Enumerate them, then pick the first that fits the request: stream
+     * modes before buffer modes, and within each, the most channels first.
+     */
+    struct cap_mode modes[CAP_MODE_MAX];
+    int nmodes = 0;
+    if (opt_demo) {
+        if (strcmp(opts.mode, "auto"))
+            fprintf(stderr, "dslogic-cli: note: the demo device has no "
+                    "capture modes; --mode is ignored\n");
+    } else {
+        nmodes = cap_mode_collect(modes, CAP_MODE_MAX);
+    }
+
     if (opts.rates) {
-        GSList *chl = ds_get_actived_device_channels();
         printf("[%d] %s\n", opt_device, list[sel].name);
-        printf("  channels: %d (0-%d)\n", (int)g_slist_length(chl),
-               (int)g_slist_length(chl) - 1);
-        printf("  samplerates:");
-        print_rates(stdout);
-        printf("\n");
+        if (nmodes == 0) {
+            GSList *chl = ds_get_actived_device_channels();
+            printf("  channels: %d (0-%d)\n", (int)g_slist_length(chl),
+                   (int)g_slist_length(chl) - 1);
+            printf("  samplerates:");
+            print_rates(stdout);
+            printf("\n");
+        } else {
+            int maxnum = 0;
+            uint64_t all[CAP_MODE_MAX * CAP_MODE_RATES];
+            int nall = 0;
+            for (int i = 0; i < nmodes; i++) {
+                if (modes[i].num > maxnum)
+                    maxnum = modes[i].num;
+                for (int r = 0; r < modes[i].nrates; r++) {
+                    int dup = 0;
+                    for (int k = 0; k < nall; k++)
+                        if (all[k] == modes[i].rates[r])
+                            dup = 1;
+                    if (!dup)
+                        all[nall++] = modes[i].rates[r];
+                }
+            }
+            for (int i = 1; i < nall; i++)          /* sort ascending */
+                for (int k = i; k > 0 && all[k - 1] > all[k]; k--) {
+                    uint64_t t = all[k]; all[k] = all[k - 1]; all[k - 1] = t;
+                }
+            printf("  channels: %d (0-%d)\n", maxnum, maxnum - 1);
+            printf("  samplerates:");
+            for (int i = 0; i < nall; i++) {
+                char b[32];
+                fmt_rate(all[i], b, sizeof(b));
+                printf(" %s", b);
+            }
+            printf("\n  capture modes (--mode auto uses the first that fits "
+                   "-c, -r and -n):\n");
+            cap_mode_print(stdout, modes, nmodes, "    ");
+        }
         ret = 0;
         goto out_release;
+    }
+
+    if (nmodes > 0) {
+        int maxnum = 0, nsel = 0, maxidx = -1, chosen = -1;
+        uint8_t want[CAP_MAX_CHANNELS];
+        uint64_t want_samples = opt_samples;
+        char why[128];
+
+        for (int i = 0; i < nmodes; i++)
+            if (modes[i].num > maxnum)
+                maxnum = modes[i].num;
+        if (maxnum > CAP_MAX_CHANNELS)
+            maxnum = CAP_MAX_CHANNELS;
+        if (opt_channels) {
+            if (parse_channels(opt_channels, want, maxnum) < 0) {
+                fprintf(stderr, "dslogic-cli: bad --channels spec '%s' (use "
+                        "indexes and ranges like 0,2,4-7; this device has "
+                        "channels 0-%d)\n", opt_channels, maxnum - 1);
+                goto out_release;
+            }
+        } else {
+            memset(want, 0, sizeof(want));
+            memset(want, 1, (size_t)maxnum);    /* all channels */
+        }
+        for (int i = 0; i < maxnum; i++)
+            if (want[i]) {
+                nsel++;
+                maxidx = i;
+            }
+        if (!want_samples) {
+            GVariant *gv = NULL;
+            if (ds_get_actived_device_config(NULL, NULL, SR_CONF_LIMIT_SAMPLES,
+                                             &gv) == SR_OK && gv) {
+                want_samples = g_variant_get_uint64(gv);
+                g_variant_unref(gv);
+            }
+        }
+
+        chosen = cap_mode_choose(modes, nmodes, opts.mode, nsel, maxidx,
+                                 opt_samplerate, want_samples);
+
+        if (chosen < 0) {
+            char r[32] = "", n[32];
+            if (opt_samplerate)
+                fmt_rate(opt_samplerate, r, sizeof(r));
+            fmt_rate(want_samples, n, sizeof(n));
+            int restricted = strcmp(opts.mode, "auto") != 0;
+            fprintf(stderr, "dslogic-cli: no %s%scapture mode of this device "
+                    "can record %d channel(s) (highest %d)%s%s for %s "
+                    "samples:\n",
+                    restricted ? opts.mode : "", restricted ? " " : "",
+                    nsel, maxidx, *r ? " at " : "", r, n);
+            for (int i = 0; i < nmodes; i++) {
+                cap_mode_print(stderr, &modes[i], 1, "  ");
+                const char *u = cap_mode_unfit(&modes[i], nsel, maxidx,
+                                               opt_samplerate, want_samples,
+                                               why, sizeof(why));
+                if (u)
+                    fprintf(stderr, "      -> %s\n", u);
+                else
+                    fprintf(stderr, "      -> fits, but --mode %s excludes "
+                            "it\n", opts.mode);
+            }
+            fprintf(stderr, "Use fewer or lower-numbered channels (-c), a "
+                    "listed rate (-r) or fewer samples (-n).\n");
+            goto out_release;
+        }
+        if (cap_mode_apply(&modes[chosen]) != 0) {
+            fprintf(stderr, "dslogic-cli: failed to select %s mode '%s'\n",
+                    cap_mode_op_name(modes[chosen].op), modes[chosen].descr);
+            goto out_release;
+        }
+        /*
+         * In buffer mode the driver truncates the sample count to a multiple
+         * of 1024; round up first so the capture has at least N samples, as
+         * stream mode does, while it still fits in memory.
+         */
+        if (modes[chosen].op == LO_OP_BUFFER) {
+            uint64_t up = (want_samples + 1023) & ~(uint64_t)1023;
+            if (up != want_samples && up <= modes[chosen].mem / nsel)
+                opt_samples = up;
+        }
+        if (opt_verbose)
+            fprintf(stderr, "dslogic-cli: using %s mode: %s\n",
+                    cap_mode_op_name(modes[chosen].op), modes[chosen].descr);
     }
 
     /* ---- apply channel names (updates ch->name on the device) ---- */
@@ -944,6 +1115,7 @@ int main(int argc, char **argv)
                 g_variant_new_double(opt_have_threshold ? opt_threshold : 1.0));
 
     /* ---- trigger config ---- */
+    g_want_trigger = opt_trigger != NULL;
     if (opt_trigger) {
         /* Effective channel names by hardware index, for name-based triggers. */
         char effnames[CAP_MAX_CHANNELS][CAP_NAME_LEN];

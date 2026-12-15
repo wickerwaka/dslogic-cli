@@ -62,8 +62,9 @@ DEVICE SELECTION
   -d, --device N         use device N (0-based index from --list; default 0).
                          Indexes follow USB detection order, so with several
                          devices check --list rather than assuming.
-      --rates            print the selected device's channel count and valid
-                         samplerates, and exit (combine with -d or --demo)
+      --rates            print the selected device's channels, samplerates
+                         and capture modes (see CAPTURE MODES), and exit.
+                         Combine with -d or --demo.
       --demo             use the built-in demo device instead of hardware (see
                          DEMO DEVICE); it is never used or listed otherwise
 
@@ -84,20 +85,44 @@ CAPTURE SETTINGS
                          at 4-10x the fastest signal frequency (e.g. 10M-20M
                          for a 2 MHz clock, 1M-2M for 115200 baud UART), and
                          fast enough that the shortest pulse spans several
-                         samples. Valid rates depend on the model and USB
-                         speed, not on -c: typically
-                         50k 100k 200k 400k 500k 1M 2M 4M 5M 10M 20M
-                         (U3Pro32 on USB 3: 100k-10M). Run --rates for the
-                         exact list. A rate not offered exits with status 1
-                         and an error listing the valid ones.
+                         samples. Rates come from a fixed list per model,
+                         e.g. DSLogic Plus: 50k 100k 200k 400k 500k 1M 2M 4M
+                         5M 10M 20M 25M 50M 100M 200M 400M. Which rates work
+                         depends on the channels and N (see CAPTURE MODES);
+                         run --rates for the exact list. A rate no mode
+                         offers for your channels exits with status 1 and
+                         explains why.
   -n, --samples N        total samples per channel, including the pre-trigger
                          part; suffix k, M or G (x1e3, x1e6, x1e9; any case),
                          e.g. 1M. Duration = N / RATE (1M at 10M = 0.1 s).
                          Hardware may round N up to its block size, so the
                          output can have slightly more samples than asked.
+                         Buffer modes cap N at memory / enabled channels.
       --threshold VOLTS  input threshold in volts for all channels: above it
                          reads 1. Use about half the logic supply, e.g. 1.6
                          for 3.3 V logic, 0.9 for 1.8 V, 2.5 for 5 V.
+
+CAPTURE MODES
+  A DSLogic captures in one of several modes. Stream modes send samples to
+  the computer as they are taken: no length limit, but the rate is limited
+  (typically 20M with 16 channels, more with fewer). Buffer modes record
+  into the analyzer's memory first: higher rates, but N is limited by memory
+  and fast modes only have the low-numbered channels. DSLogic Plus example:
+      stream  channels 0-15            up to 20M
+      stream  any 3 of channels 0-15   up to 100M
+      buffer  channels 0-15            up to 100M, N <= 16.8M
+      buffer  channels 0-3             up to 400M, N <= 67.1M
+  The mode is chosen for you: the first that fits -c, -r and -n, trying
+  stream modes before buffer modes and more channels before fewer. Without
+  -c all channels are requested, which rules out the fast modes, so name
+  the channels you need. "-c 0-3 -r 400M" just works on a Plus, while
+  "-c 4-7 -r 400M" fails (use channels 0-3). If nothing fits, the error
+  lists every mode and why it does not fit. --rates lists each mode's
+  channels, rates and depth limit for the connected model.
+      --mode MODE        auto (default), stream or buffer: consider only that
+                         kind. Use --mode buffer to record into the
+                         analyzer's memory even when streaming would fit,
+                         e.g. if a busy USB bus makes streaming fail.
 
 TRIGGER
   -t, --trigger SPEC     start recording when a condition is met. SPEC is a
@@ -111,10 +136,12 @@ TRIGGER
                          every level clause holds.
                          Example: -t "3=F" or -t "CS#=F,CLK=1".
                          Without --trigger, recording starts immediately.
-      --trigger-pos PCT  percent of the N samples recorded before the trigger,
-                         0-100 (default 0). The trigger sample is at index
-                         about N*PCT/100, e.g. -n 1M --trigger-pos 25 puts it
-                         near sample 250000 (CSV line 250003).
+      --trigger-pos PCT  percent of the N samples to keep from before the
+                         trigger, 0-100 (default 0), e.g. -n 1M
+                         --trigger-pos 25 puts the trigger near sample
+                         250000. The trigger is not held off while that
+                         part fills, so if it fires sooner it lands earlier.
+                         The exact index is the CSV's "; trigger_sample=K".
   -T, --timeout SEC      stop after SEC seconds (default 30; 0 = never) and
                          exit with status 2. The clock starts when the capture
                          starts and covers the wait for the trigger plus the
@@ -125,12 +152,16 @@ OUTPUT
   -f, --format FMT       csv (default) or vcd. Not inferred from the filename.
   -o, --output FILE      output path, or '-' for stdout (default)
 
-  CSV: line 1 is "; samplerate=HZ", line 2 is a header of channel names
-  (a channel without a name is shown by its index), then one line per sample
-  with a 0/1 column per recorded channel in ascending index order. Sample k
-  is on line k+3, at time k / samplerate seconds. A file with only the two
-  header lines recorded no samples. Example:
+  CSV: line 1 is "; samplerate=HZ". With --trigger, line 2 is
+  "; trigger_sample=K", the index of the sample where it fired (absent if
+  it never fired). Then a header of channel names (a channel without a
+  name is shown by its index), then one line per sample with a 0/1 column
+  per recorded channel in ascending index order. Sample k is at time
+  k / samplerate seconds, on line k+3 (k+4 with the trigger line). Lines
+  starting with ';' are comments; skip them when parsing. A file with no
+  0/1 lines recorded no samples. Example:
       ; samplerate=10000000
+      ; trigger_sample=1000
       SCL,SDA
       1,1
       1,0
@@ -173,13 +204,14 @@ DEMO DEVICE (--demo)
   16-channel recording: always 131072 samples at 25 MHz, whatever -n or -c
   say (-c only picks the columns). Channels 0, 1, 5, 9, 12-15 are pre-named
   SDA, SCL, UART, CAN-FD, CLK, CS#, MOSI, MISO; --name overrides them. Omit
-  -r or use -r 25M (other rates exit with status 1); --threshold and
-  --trigger have no effect.
+  -r or use -r 25M (other rates exit with status 1); --threshold,
+  --trigger and --mode have no effect.
 
 EXAMPLES
   dslogic-cli --list
   dslogic-cli -d 1 --rates
   dslogic-cli -c 0-7 -r 10M -n 1M --threshold 1.6 -o capture.csv
+  dslogic-cli -c 0-3 -r 400M -n 10M -o fast.csv   (buffer mode)
   dslogic-cli -c 0,1 --name "0=SCL,1=SDA" -r 4M -n 2M -t "SDA=F,SCL=1" \
               --trigger-pos 10 -T 60 -f vcd -o i2c.vcd
   dslogic-cli --demo -c 0-3 -o - | head
@@ -197,16 +229,16 @@ Run with `-v` to see the resolved paths.
 ## Notes & limitations
 
 - **Logic mode only.** DSO/analog capture and protocol decoding are out of scope.
-- **Default channel mode only.** The tool leaves the device in the driver's
-  default streaming channel mode, which caps the rate at 20 MHz with 16
-  channels on most models (10 MHz with 32 channels on a U3Pro32 over USB 3).
-  The faster buffered modes (100 MHz-1 GHz on fewer channels) are not
-  selectable yet. `--rates` shows what the connected device offers.
+- **Capture modes are chosen automatically.** The tool picks the first stream
+  or buffer mode that fits the requested channels, rate and depth (see
+  CAPTURE MODES above); `--mode` restricts the choice. Tested on a DSLogic
+  U3Pro32 (stream and buffer modes up to 1 GHz, triggers, full-memory
+  captures); other models use the same driver tables but are untested.
 - **Demo device.** It replays a fixed recording (131072 samples at 25 MHz),
   ignores `--samples`, `--threshold` and `--trigger`, and is only used with
   `--demo`.
 - **Sample depth rounding.** Hardware rounds `--samples` up to its internal block
-  size (e.g. 64000 -> 64512).
+  size (e.g. 1000000 -> 1000448), so a capture has at least the samples asked.
 - Multi-stage (advanced/serial) triggers are not implemented; `--trigger` is
   the single-stage per-channel trigger.
 
