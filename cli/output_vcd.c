@@ -78,8 +78,9 @@ int dsl_write_vcd(const capture_t *c, FILE *f)
             int v = cap_bit(c, col, s);
             if (v != prev[col]) {
                 if (!header_done) {
-                    fprintf(f, "#%llu\n",
-                            (unsigned long long)(s * tick_ps));
+                    /* $timescale is one sample period, so the
+                     * timestamp is the sample index. */
+                    fprintf(f, "#%llu\n", (unsigned long long)s);
                     header_done = 1;
                 }
                 fprintf(f, "%d%c\n", v, vcd_id(col));
